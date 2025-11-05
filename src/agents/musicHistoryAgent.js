@@ -340,8 +340,9 @@ async function scrapeKworbSpotifyByArtistId(spotifyArtistId) {
 async function scrapeKworbYouTubeByArtistName(artistName) {
   try {
     if (!artistName) return [];
-    // Convert artist name to URL-friendly format (lowercase, spaces preserved)
-    const urlSlug = artistName.toLowerCase().trim();
+    // Convert artist name to URL-friendly format (lowercase, spaces removed)
+    // e.g., "Taylor Swift" -> "taylorswift"
+    const urlSlug = artistName.toLowerCase().trim().replace(/\s+/g, '');
     const url = `https://kworb.net/youtube/artist/${urlSlug}.html`;
     const { data } = await axios.get(url, { validateStatus: () => true });
     if (!data || /404 Not Found/i.test(String(data))) return [];
