@@ -75,12 +75,21 @@ async function fetchMusicData(term, type = "artist") {
       kworbAllTracks.forEach(k => kworbMap.set((k.name || '').toLowerCase(), k.streams));
     } catch {}
 
+    // Try to load YouTube data by artist name
+    let youtubeMap = new Map();
+    let youtubeAllTracks = [];
+    try {
+      youtubeAllTracks = await scrapeKworbYouTubeByArtistName(item.name);
+      youtubeAllTracks.forEach(y => youtubeMap.set((y.name || '').toLowerCase(), { views: y.views, views_daily: y.views_daily }));
+    } catch {}
+
     const topTracks = await Promise.all(
       rawTop.map(async (t) => {
         const playcount = await getLastFmPlaycountSafe(t.artist_name, t.name);
         const key = (t.name || '').toLowerCase();
         const kworbStreams = kworbMap.get(key) ?? null;
         const kworbDaily = kworbAllTracks.find(k => (k.name || '').toLowerCase() === key)?.daily ?? null;
+        const youtubeData = youtubeMap.get(key) ?? null;
         const resolvedStreams = playcount ?? kworbStreams;
         const estimateM = resolvedStreams == null ? estimateStreamsMillions(t.popularity) : null;
         return {
@@ -95,6 +104,9 @@ async function fetchMusicData(term, type = "artist") {
           streams_millions: typeof resolvedStreams === "number" ? +(resolvedStreams / 1e6).toFixed(2) : null,
           streams_daily: kworbDaily,
           streams_estimate_millions: estimateM,
+          youtube_views: youtubeData?.views ?? null,
+          youtube_views_millions: typeof youtubeData?.views === "number" ? +(youtubeData.views / 1e6).toFixed(2) : null,
+          youtube_views_daily: youtubeData?.views_daily ?? null,
         };
       })
     );
@@ -108,6 +120,7 @@ async function fetchMusicData(term, type = "artist") {
       external_urls: item.external_urls,
       top_tracks: topTracks,
       kworb_all_tracks: kworbAllTracks,
+      youtube_all_tracks: youtubeAllTracks,
     };
   }
 
@@ -126,6 +139,19 @@ async function fetchMusicData(term, type = "artist") {
       streamsDaily = match?.daily ?? null;
     }
   } catch {}
+  // Attach YouTube views if artist page exists
+  let youtubeViews = null;
+  let youtubeViewsDaily = null;
+  try {
+    if (primaryArtist) {
+      const youtubeAll = await scrapeKworbYouTubeByArtistName(primaryArtist);
+      const youtubeMatch = youtubeAll.find(y => (y.name || '').toLowerCase() === (item.name || '').toLowerCase());
+      if (youtubeMatch) {
+        youtubeViews = youtubeMatch.views ?? null;
+        youtubeViewsDaily = youtubeMatch.views_daily ?? null;
+      }
+    }
+  } catch {}
   const estimateM = playcount == null ? estimateStreamsMillions(item.popularity) : null;
   return {
     // Provide fields matching your requested shape where possible
@@ -136,6 +162,9 @@ async function fetchMusicData(term, type = "artist") {
     streams_millions: typeof playcount === "number" ? +(playcount / 1e6).toFixed(2) : null,
     streams_daily: streamsDaily,
     streams_estimate_millions: estimateM,
+    youtube_views: youtubeViews,
+    youtube_views_millions: typeof youtubeViews === "number" ? +(youtubeViews / 1e6).toFixed(2) : null,
+    youtube_views_daily: youtubeViewsDaily,
     album: item.album?.name || null,
     artist: primaryArtist,
     // Also include useful Spotify extras
@@ -301,6 +330,50 @@ async function scrapeKworbSpotifyByArtistId(spotifyArtistId) {
       const streams = Number((streamsText || '').replace(/,/g, ''));
       const daily = Number((dailyText || '').replace(/,/g, ''));
       if (name && Number.isFinite(streams)) rows.push({ name, streams, daily: Number.isFinite(daily) ? daily : null });
+    });
+    return rows;
+  } catch {
+    return [];
+  }
+}
+
+async function scrapeKworbYouTubeByArtistName(artistName) {
+  try {
+    if (!artistName) return [];
+    // Convert artist name to URL-friendly format (lowercase, spaces preserved)
+    const urlSlug = artistName.toLowerCase().trim();
+    const url = `https://kworb.net/youtube/artist/${urlSlug}.html`;
+    const { data } = await axios.get(url, { validateStatus: () => true });
+    if (!data || /404 Not Found/i.test(String(data))) return [];
+    const $ = cheerio.load(data);
+    const rows = [];
+    
+    // Find the main table with video data
+    $("table tr").each((i, el) => {
+      const tds = $(el).find("td");
+      if (tds.length < 3) return;
+      
+      // Extract video title (remove feature markers like *)
+      let name = $(tds[0]).find('a').text().trim() || $(tds[0]).text().trim();
+      // Remove leading asterisk and whitespace if present (features are marked with *)
+      name = name.replace(/^\*\s*/, '').trim();
+      if (!name) return;
+      
+      // Extract views (second column)
+      const viewsText = $(tds[1]).text().trim();
+      const views = Number((viewsText || '').replace(/,/g, ''));
+      
+      // Extract daily views (third column - "Yesterday")
+      const dailyText = $(tds[2]).text().trim();
+      const daily = Number((dailyText || '').replace(/,/g, ''));
+      
+      if (name && Number.isFinite(views)) {
+        rows.push({ 
+          name, 
+          views: views, 
+          views_daily: Number.isFinite(daily) ? daily : null 
+        });
+      }
     });
     return rows;
   } catch {
